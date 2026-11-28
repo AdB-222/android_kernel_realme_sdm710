@@ -1,25 +1,32 @@
 name: Build NetHunter Kernel RMX1851 - WN722N v1
 
-# v6 - perbaikan setelah flash di TWRP gagal dengan:
-#   Checking device...
-#   Unsupported device. Aborting...
+# v7 - perbaikan setelah flash zip v6 di TWRP gagal dengan:
+#   Installing...
+#   Unable to determine /dev/block/platform/omap/omap_hsmmc.0/by-name/boot partition. Aborting...
 #   Updater process ended with ERROR: 1
-# Penyebab: AnyKernel3 default anykernel.sh punya do.devicecheck=1,
-# tapi device.name1..5 kosong. v2-v5 hanya mengubah do.devicecheck=1,
-# tanpa mengisi device.name1=RMX1851, jadi cek device selalu gagal
-# untuk perangkat apapun.
-# Perbaikan v6:
-#   1. do.devicecheck=0 (matikan cek device, karena kita sudah tahu
-#      targetnya RMX1851, dan user sudah backup Boot di TWRP)
-#   2. Sekaligus isi device.name1=RMX1851, device.name2=RMX1851,
-#      device.name3=RMX1851CN, device.name4=RMX1851, device.name5=RMX1851
-#      supaya kalau devicecheck dihidupkan lagi tetap lolos.
-#   3. Tampilkan isi anykernel.sh yang relevan di log, supaya terlihat.
-# Sisanya sama seperti v5 (toolchain, patch, gcc-wrapper Python3,
+# Penyebab: AnyKernel3 bawaan punya BLOCK=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot
+#   Itu contoh untuk Galaxy Nexus (tuna/maguro), bukan untuk RMX1851.
+#   v2-v6 tidak pernah mengubah BLOCK, jadi AnyKernel3 mencari partisi boot
+#   di path OMAP yang tidak ada di SDM710, lalu abort.
+#   Device check di v6 sudah lolos (tidak ada lagi "Unsupported device"),
+#   yang gagal sekarang adalah penentuan partisi boot.
+# Perbaikan v7:
+#   1. BLOCK=/dev/block/bootdevice/by-name/boot
+#      (symlink standar Qualcomm, ada di RMX1851, mengarah ke partisi boot UFS)
+#   2. Ganti SELURUH anykernel.sh bawaan dengan versi minimal untuk RMX1851,
+#      hapus patch contoh Galaxy Nexus (init.tuna.rc, fstab.tuna, dll.)
+#      yang tidak ada di ROM ini.
+#   3. do.devicecheck=0, device.name1=RMX1851 (tetap seperti v6)
+#   4. Module ath9k_htc.ko ditaruh di modules/system/lib/modules/
+#      dengan do.modules=1, supaya ter-install systemless kalau ada Magisk.
+# Sisanya sama seperti v5/v6 (toolchain, patch, gcc-wrapper Python3,
 # CC="${CROSS_COMPILE}gcc", config ATH9K_HTC untuk WN722N v1).
 #
 # Dongle: TP-Link TL-WN722N v1, chipset Atheros AR9271, driver ath9k_htc
 # ROM: NusantaraROM 5.2 Toba, Android 13, kernel 4.9
+# CATATAN: Jangan flash Image.gz-dtb langsung sebagai Boot image di TWRP.
+#   Image.gz-dtb bukan boot.img lengkap (tanpa ramdisk/header).
+#   Flash HANYA zip AnyKernel3 ini lewat Install Zip.
 
 on:
   workflow_dispatch:
@@ -140,19 +147,49 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
           cp out/arch/arm64/boot/Image.gz-dtb anykernel/
-          find out -name "*.ko" -exec cp {} anykernel/ \; || true
+          mkdir -p anykernel/modules/system/lib/modules
+          find out -name "*.ko" -exec cp {} anykernel/modules/system/lib/modules/ \; || true
+          ls -lh anykernel/modules/system/lib/modules/ || true
           cd anykernel
-          # PERBAIKAN v6: matikan device check, dan isi nama device.
-          # Sebelumnya do.devicecheck=1 tapi device.name1 kosong,
-          # jadi TWRP selalu bilang "Unsupported device. Aborting."
-          sed -i 's/^do.devicecheck=.*/do.devicecheck=0/' anykernel.sh
-          sed -i 's/^device.name1=.*/device.name1=RMX1851/' anykernel.sh
-          sed -i 's/^device.name2=.*/device.name2=RMX1851/' anykernel.sh
-          sed -i 's/^device.name3=.*/device.name3=RMX1851CN/' anykernel.sh
-          sed -i 's/^device.name4=.*/device.name4=RMX1851/' anykernel.sh
-          sed -i 's/^device.name5=.*/device.name5=RMX1851/' anykernel.sh
+          # PERBAIKAN v7: ganti SELURUH anykernel.sh dengan versi minimal RMX1851.
+          # BLOCK bawaan AnyKernel3 adalah path OMAP Galaxy Nexus, yang tidak ada di SDM710.
+          cat > anykernel.sh << 'AKEOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          ## RMX1851 NetHunter WN722N v1
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=RMX1851-Nethunter-WN722Nv1 by AdB-222
+          do.devicecheck=0
+          do.modules=1
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=RMX1851
+          device.name2=RMX1851
+          device.name3=RMX1851CN
+          device.name4=RMX1851
+          device.name5=RMX1851
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+          ### AnyKernel install
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          } # end attributes
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+          . tools/ak3-core.sh;
+          dump_boot;
+          write_boot;
+          ## end boot install
+          AKEOF
           echo "=== Cek anykernel.sh ==="
-          grep -E "^do.devicecheck|^device.name" anykernel.sh || true
+          grep -E "^BLOCK=|^do.devicecheck|^device.name" anykernel.sh || true
+          cat anykernel.sh
           zip -r9 ../RMX1851-Nethunter-WN722Nv1.zip * -x .git README.md
           cd ..
           ls -lh RMX1851-Nethunter-WN722Nv1.zip
