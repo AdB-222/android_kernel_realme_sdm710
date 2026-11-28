@@ -1,31 +1,61 @@
 name: Build NetHunter Kernel RMX1851 - WN722N v1
 
-# v7 - perbaikan setelah flash zip v6 di TWRP gagal dengan:
-#   Installing...
-#   Unable to determine /dev/block/platform/omap/omap_hsmmc.0/by-name/boot partition. Aborting...
-#   Updater process ended with ERROR: 1
-# Penyebab: AnyKernel3 bawaan punya BLOCK=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot
-#   Itu contoh untuk Galaxy Nexus (tuna/maguro), bukan untuk RMX1851.
-#   v2-v6 tidak pernah mengubah BLOCK, jadi AnyKernel3 mencari partisi boot
-#   di path OMAP yang tidak ada di SDM710, lalu abort.
-#   Device check di v6 sudah lolos (tidak ada lagi "Unsupported device"),
-#   yang gagal sekarang adalah penentuan partisi boot.
-# Perbaikan v7:
-#   1. BLOCK=/dev/block/bootdevice/by-name/boot
-#      (symlink standar Qualcomm, ada di RMX1851, mengarah ke partisi boot UFS)
-#   2. Ganti SELURUH anykernel.sh bawaan dengan versi minimal untuk RMX1851,
-#      hapus patch contoh Galaxy Nexus (init.tuna.rc, fstab.tuna, dll.)
-#      yang tidak ada di ROM ini.
-#   3. do.devicecheck=0, device.name1=RMX1851 (tetap seperti v6)
-#   4. Module ath9k_htc.ko ditaruh di modules/system/lib/modules/
-#      dengan do.modules=1, supaya ter-install systemless kalau ada Magisk.
-# Sisanya sama seperti v5/v6 (toolchain, patch, gcc-wrapper Python3,
-# CC="${CROSS_COMPILE}gcc", config ATH9K_HTC untuk WN722N v1).
+# v9 - dicocokkan dengan Liquid Kernel asli untuk RMX1851
+# File pembanding: Liquid-Kernel-Realme-SDM710-X1.4-RUI1-5-August.zip
+#   (by Kartik728, 5 Agustus 2022, kernel 4.9.308-Liquid,
+#    Image.gz-dtb 16.612.719 byte, AK_BASE_VERSION=20220727)
+#
+# Temuan dari Liquid zip (sudah dipelajari):
+#   1. anykernel.sh Liquid:
+#        kernel.string=Liquid Kernel For Realme SDM710 Devices By-@Kartik728.
+#        do.devicecheck=1
+#        device.name1=RMX1851
+#        device.name2=RMX1971
+#        device.name3=RMX1971CN
+#        do.modules=0
+#        do.systemless=1
+#        block=/dev/block/by-name/boot;   <- BUKAN bootdevice, BUKAN omap
+#        is_slot_device=0;
+#        ramdisk_compression=auto;
+#        patch_vbmeta_flag=auto;
+#        dump_boot;  ... ramdisk changes ...  write_boot;
+#        (bagian vendor_boot di bawah di-comment, tidak dipakai)
+#   2. ak3-core.sh Liquid adalah versi LAMA 20220727.
+#      Di versi lama ini, unpack_ramdisk() TIDAK abort kalau
+#      ramdisk tidak ketemu - cuma echo "No ramdisk found to unpack."
+#      lalu lanjut. Di AnyKernel3 master BARU, fungsi yang sama
+#      memanggil abort(), makanya zip v7 kita gagal dengan
+#      "No ramdisk found to unpack. Aborting..."
+#      di ROM Android 13 ini (ramdisk ada di vendor_boot, bukan boot).
+#   3. Liquid pakai dump_boot/write_boot seperti biasa, karena
+#      di ROM RUI1 / Android 10-11 waktu itu boot.img masih
+#      punya ramdisk. Di NusantaraROM Android 13, boot.img
+#      tidak punya ramdisk di dalamnya, jadi dump_boot gagal
+#      di master baru.
+#
+# Perbaikan v9 (gabungan Liquid + v8):
+#   - block=/dev/block/by-name/boot;  (persis Liquid)
+#   - do.devicecheck=1, device.name1=RMX1851, name2=RMX1971,
+#     name3=RMX1971CN  (persis Liquid, bukan devicecheck=0)
+#   - split_boot; / flash_boot;  (dari v8, benar untuk Android 13
+#     yang ramdisk-nya di vendor_boot - tidak unpack/repack ramdisk)
+#   - Patch ak3-core.sh master: hapus abort() pada
+#     "No ramdisk found to unpack" supaya perilakunya sama
+#     seperti ak3-core Liquid 20220727 (lanjut, bukan abort).
+#   - do.modules=1, modules di modules/system/lib/modules/
+#     (ath9k_htc.ko untuk WN722N v1)
+# Sisanya sama seperti v5-v8 (toolchain GitHub mirror,
+# gcc-wrapper Python3, CC="${CROSS_COMPILE}gcc",
+# config ATH9K_HTC untuk WN722N v1).
+#
+# Catatan versi kernel: Liquid 4.9.308, source kita lineage-18.1
+# 4.9.227. Sama-sama 4.9, beda 81 patch version, seharusnya boot,
+# tapi tetap ada risiko dtbo / driver tidak cocok dengan
+# NusantaraROM 5.2 (4.9.315-Liquid). Backup Boot+Dtbo wajib ada.
 #
 # Dongle: TP-Link TL-WN722N v1, chipset Atheros AR9271, driver ath9k_htc
-# ROM: NusantaraROM 5.2 Toba, Android 13, kernel 4.9
+# ROM: NusantaraROM 5.2 Toba, Android 13
 # CATATAN: Jangan flash Image.gz-dtb langsung sebagai Boot image di TWRP.
-#   Image.gz-dtb bukan boot.img lengkap (tanpa ramdisk/header).
 #   Flash HANYA zip AnyKernel3 ini lewat Install Zip.
 
 on:
@@ -143,7 +173,7 @@ jobs:
           name: build-log
           path: build.log
 
-      - name: Pack with AnyKernel3
+      - name: Pack with AnyKernel3 (matched to Liquid)
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
           cp out/arch/arm64/boot/Image.gz-dtb anykernel/
@@ -151,24 +181,31 @@ jobs:
           find out -name "*.ko" -exec cp {} anykernel/modules/system/lib/modules/ \; || true
           ls -lh anykernel/modules/system/lib/modules/ || true
           cd anykernel
-          # PERBAIKAN v7: ganti SELURUH anykernel.sh dengan versi minimal RMX1851.
-          # BLOCK bawaan AnyKernel3 adalah path OMAP Galaxy Nexus, yang tidak ada di SDM710.
+          # Samakan perilaku ak3-core dengan versi Liquid 20220727:
+          # jangan abort kalau ramdisk tidak ketemu, cuma echo lalu lanjut.
+          # Ini yang bikin v7 gagal di master baru.
+          if grep -q 'No ramdisk found to unpack' tools/ak3-core.sh; then
+            sed -i 's/abort "No ramdisk found to unpack[^"]*"/echo "No ramdisk found to unpack. Continuing (Liquid-style)..."/' tools/ak3-core.sh || true
+            grep -n "No ramdisk found" tools/ak3-core.sh || true
+          fi
+          # anykernel.sh persis Liquid, kecuali kernel.string dan
+          # split_boot/flash_boot untuk Android 13 (ramdisk di vendor_boot).
           cat > anykernel.sh << 'AKEOF'
           ### AnyKernel3 Ramdisk Mod Script
-          ## RMX1851 NetHunter WN722N v1
+          ## RMX1851 NetHunter WN722N v1 - matched to Liquid Kernel
           ### AnyKernel setup
           properties() { '
           kernel.string=RMX1851-Nethunter-WN722Nv1 by AdB-222
-          do.devicecheck=0
+          do.devicecheck=1
           do.modules=1
           do.systemless=1
           do.cleanup=1
           do.cleanuponabort=0
           device.name1=RMX1851
-          device.name2=RMX1851
-          device.name3=RMX1851CN
-          device.name4=RMX1851
-          device.name5=RMX1851
+          device.name2=RMX1971
+          device.name3=RMX1971CN
+          device.name4=
+          device.name5=
           supported.versions=
           supported.patchlevels=
           supported.vendorpatchlevels=
@@ -178,17 +215,17 @@ jobs:
           set_perm_recursive 0 0 755 644 $RAMDISK/*;
           set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
           } # end attributes
-          BLOCK=/dev/block/bootdevice/by-name/boot;
+          BLOCK=/dev/block/by-name/boot;
           IS_SLOT_DEVICE=0;
           RAMDISK_COMPRESSION=auto;
           PATCH_VBMETA_FLAG=auto;
           . tools/ak3-core.sh;
-          dump_boot;
-          write_boot;
+          split_boot;
+          flash_boot;
           ## end boot install
           AKEOF
           echo "=== Cek anykernel.sh ==="
-          grep -E "^BLOCK=|^do.devicecheck|^device.name" anykernel.sh || true
+          grep -E "^BLOCK=|^do.devicecheck|^device.name|split_boot|flash_boot" anykernel.sh || true
           cat anykernel.sh
           zip -r9 ../RMX1851-Nethunter-WN722Nv1.zip * -x .git README.md
           cd ..
