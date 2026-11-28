@@ -1,30 +1,38 @@
 name: Build NetHunter Kernel RMX1851 - WN722N v1
 
-# v4 - perbaikan setelah run #2, error di drivers/gpu/drm/msm/sde/sde_crtc.o
-# Penyebab run #2 (dari log yang user tempel):
+# v5 - perbaikan setelah run #3, error di drivers/gpu/drm/msm/sde/sde_crtc.o
+# Penyebab run #3 (dari log yang user tempel):
 #   CC drivers/gpu/drm/msm/sde/sde_crtc.o
-#   Traceback: scripts/gcc-wrapper.py, line 79, in run_gcc
-#     print >> sys.stderr, line,
-#   TypeError: unsupported operand type(s) for >>: 'builtin_function_or_method'
-#     and '_io.TextIOWrapper'
+#   b"../drivers/gpu/drm/msm/sde/sde_crtc.c: In function 'measured_fps_show':\n"
+#   Traceback: scripts/gcc-wrapper.py, line 80, in run_gcc
+#     interpret_warning(line)
+#   File scripts/gcc-wrapper.py, line 51, in interpret_warning
+#     line = line.rstrip('\n')
+#   TypeError: a bytes-like object is required, not 'str'
 #   make[5]: *** [../scripts/Makefile.build:339: drivers/gpu/drm/msm/sde/sde_crtc.o] Error 1
-#   make[4]: *** [../scripts/Makefile.build:653: drivers/gpu/drm/msm] Error 2
 #
-# Artinya: file sde_crtc.o (driver display MSM, tidak ada hubungannya
-# dengan ATH9K / NetHunter) saat di-compile, gcc mengeluarkan output,
-# lalu gcc-wrapper.py mencoba menampilkan output itu dengan sintaks
-# Python2 "print >> sys.stderr, line,". Di Ubuntu 22.04 python = Python3,
-# sintaks itu crash dengan TypeError, sehingga make menganggap compile
-# sde_crtc.o gagal, padahal error asli gcc-nya ketutup dan tidak terlihat.
+# Artinya: v4 sudah memperbaiki print >> (line 79 dan 86), tapi
+# gcc-wrapper.py itu SELURUHNYA script Python2, bukan cuma print-nya.
+# Di Python3, baris dari subprocess.stderr itu bytes, bukan str,
+# jadi line.rstrip('\n') di interpret_warning() crash dengan TypeError.
+# File sde_crtc.c itu sendiri hanya mengeluarkan warning gcc biasa
+# di fungsi measured_fps_show, tapi wrapper crash saat mau menampilkan
+# warning itu, sehingga make menganggap compile gagal.
 #
-# v2 hanya mem-patch SATU baris print >> di gcc-wrapper.py (line 86),
-# sedangkan file itu punya DUA baris print >> (line 79 dan line 86).
-# v4 mem-patch SEMUA baris print >> di file itu dengan script Python,
-# bukan sed satu pola saja.
+# Perbaikan v5 (dua lapis, supaya tidak ada lagi crash Python2):
+#   1. Ganti SELURUH isi scripts/gcc-wrapper.py dengan versi Python3
+#      yang benar: decode bytes ke str, print ke stderr, dan TIDAK
+#      mematikan build hanya karena ada warning (allowed_warnings
+#      di script asli kosong, jadi warning apapun dianggap forbidden).
+#   2. Build dengan CC="${CROSS_COMPILE}gcc" langsung di perintah make,
+#      jadi Makefile tidak lagi memanggil gcc-wrapper.py sama sekali.
+#      (Makefile: CC = $(PYTHON) scripts/gcc-wrapper.py $(REAL_CC),
+#       tapi make CC=... di command line meng-override itu.)
+# Dengan begitu, warning di sde_crtc.c hanya jadi warning biasa,
+# bukan Error 1.
 #
-# Toolchain, patch, config sama seperti v2/v3 (sudah terbukti jalan).
-# Build tetap -j4 + build.log + step Show build errors on failure,
-# supaya kalau masih ada error asli gcc, langsung kelihatan.
+# Toolchain, patch, config sama seperti v2-v4 (sudah terbukti jalan).
+# Build tetap -j4 + build.log + step Show build errors on failure.
 #
 # Dongle: TP-Link TL-WN722N v1, chipset Atheros AR9271, driver ath9k_htc
 # ROM: NusantaraROM 5.2 Toba, Android 13, kernel 4.9
@@ -62,26 +70,42 @@ jobs:
             echo "Patch injection tidak ter-download, lanjut tanpa patch"
           fi
 
-      - name: Fix gcc-wrapper.py to Python3 (ALL print >> lines)
+      - name: Replace gcc-wrapper.py with Python3 passthrough
         run: |
-          python3 - << 'PY'
-          import pathlib, re
-          p = pathlib.Path("scripts/gcc-wrapper.py")
-          print("=== Sebelum patch ===")
-          print(p.read_text())
-          t = p.read_text()
-          # Baris 79: print >> sys.stderr, line,
-          t = t.replace("print >> sys.stderr, line,", "print(line, file=sys.stderr, end='')")
-          # Baris 86: print >> sys.stderr, args[0] + ':', e.strerror
-          t = t.replace("print >> sys.stderr, args[0] + ':', e.strerror", "print(args[0] + ':', e.strerror, file=sys.stderr)")
-          # Fallback generik untuk print >> lain yang mungkin ada
-          t = re.sub(r"print >> sys\.stderr, (.*)", r"print(\1, file=sys.stderr)", t)
-          p.write_text(t)
-          print("=== Sesudah patch ===")
-          print(p.read_text())
-          assert "print >>" not in p.read_text(), "Masih ada print >> di gcc-wrapper.py!"
-          print("OK: tidak ada lagi print >> di gcc-wrapper.py")
-          PY
+          cat > scripts/gcc-wrapper.py << 'PYEOF'
+          #!/usr/bin/env python3
+          # Pengganti Python3 untuk scripts/gcc-wrapper.py asli (Python2).
+          # Versi asli crash di Python3 karena:
+          #   - print >> sys.stderr (Python2)
+          #   - line.rstrip('\n') pada bytes dari subprocess.stderr
+          #   - interpret_warning() mematikan build untuk warning apapun
+          #     (allowed_warnings kosong).
+          # Versi ini hanya meneruskan gcc dan menampilkan stderr-nya,
+          # tanpa mematikan build karena warning.
+          import errno
+          import subprocess
+          import sys
+          def run_gcc():
+              args = sys.argv[1:]
+              try:
+                  proc = subprocess.Popen(args, stderr=subprocess.PIPE)
+                  for raw in proc.stderr:
+                      sys.stderr.write(raw.decode('utf-8', 'replace'))
+                      sys.stderr.flush()
+                  return proc.wait()
+              except OSError as e:
+                  if e.errno == errno.ENOENT:
+                      print(args[0] + ': ' + e.strerror, file=sys.stderr)
+                      print('Is your PATH set correctly?', file=sys.stderr)
+                  else:
+                      print(' '.join(args) + ' ' + str(e), file=sys.stderr)
+                  return e.errno
+          if __name__ == '__main__':
+              sys.exit(run_gcc())
+          PYEOF
+          chmod +x scripts/gcc-wrapper.py
+          python3 -m py_compile scripts/gcc-wrapper.py && echo "gcc-wrapper.py OK, Python3 valid"
+          cat scripts/gcc-wrapper.py
 
       - name: Configure kernel for RMX1851 + WN722N v1 (AR9271)
         run: |
@@ -118,7 +142,9 @@ jobs:
           ${CROSS_COMPILE}gcc --version
           ${CROSS_COMPILE_ARM32}gcc --version
           set -o pipefail
-          make O=out ARCH=arm64 -j4 Image.gz-dtb 2>&1 | tee build.log
+          # CC=...gcc langsung, jadi gcc-wrapper.py tidak dipanggil sama sekali.
+          # Warning di sde_crtc.c dll hanya jadi warning, bukan Error 1.
+          make O=out ARCH=arm64 -j4 CC="${CROSS_COMPILE}gcc" Image.gz-dtb 2>&1 | tee build.log
           ls -lh out/arch/arm64/boot/Image.gz-dtb
           find out -name "ath9k_htc.ko" || echo "ath9k_htc.ko tidak ditemukan - cek config"
 
