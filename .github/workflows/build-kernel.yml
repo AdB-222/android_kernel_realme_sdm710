@@ -1,90 +1,34 @@
-name: Build NetHunter boot.img RMX1851 - WN722N v1 (v12 fix htc conflict)
+name: Build NetHunter boot.img RMX1851 - WN722N v1 (v14 kssrao 4.9.337)
 
-# v12 - perbaikan build v11 yang gagal (multiple definition htc_*)
+# v14 - base kernel Realme 5 Pro / kssrao (Android 13, RUI1)
 #
-# v11 GAGAL di link stage (screenshot user 2026-11-29 13:16 WITA):
-#   drivers/staging/built-in.o: wlan_crypto_param_handling.c:
-#     multiple definition of `htc_connect_service'
-#     multiple definition of `htc_start'
-#     multiple definition of `htc_stop'
-#   drivers/net/built-in.o: cdc_ncm.c: first defined here
-#   make[2]: *** [drivers/built-in.o] Error 1
-#   make: *** [Makefile:152: sub-make] Error 2
-# Penyebab: ATH9K_HTC=y (built-in) di v10/v11 bentrok simbol htc_*
-# dengan qcacld-3.0 (drivers/staging) yang juga mendefinisikan
-# htc_connect_service / htc_start / htc_stop sebagai built-in.
-# Di v9, ATH9K_HTC=m (module) sehingga tidak bentrok - build sukses.
-# Perbaikan v12: kembalikan ATH* ke =m (module), bukan =y.
-#   CONFIG_ATH=m, CONFIG_ATH_COMMON=m, CONFIG_ATH9K_HW=m,
-#   CONFIG_ATH9K_COMMON=m, CONFIG_ATH9K_HTC=m
-#   MAC80211=y, CFG80211=y tetap built-in (tidak bentrok).
-# Konsekuensi: driver dongle ada di file .ko terpisah, bukan di kernel.
-# Workflow v12 meng-upload semua .ko itu sebagai artifact, dan
-# user harus insmod ath9k_htc.ko (beserta ath9k_hw.ko, ath9k_common.ko,
-# ath.ko, mac80211 tidak perlu karena built-in) setelah flash.
-# Perbaikan WiFi v11 tetap dipertahankan: DTB Liquid, FW_LOADER_USER_HELPER
-# + FALLBACK, QCA_CLD_WLAN/ICNSS/CNSS_GENL/CNSS_UTILS eksplisit.
+# Dipilih user 2026-11-29 setelah cek repo Realme 5 Pro.
+# Base: https://gitlab.com/kssrao13882/kernel_realme_sdm710.git
+# Branch: 13 (Android 13, dipakai ArrowOS 13 + Spark OS 13.5.5 RMX1971)
+# Kernel: Linux 4.9.337 (lebih baru dari Liquid 4.9.315)
+# qcacld: 5.2.022.10G - PERSIS sama dengan Liquid di HP user
+# Defconfig: KharaMe_defconfig
+#   CONFIG_LOCALVERSION="-KharaMe5Pro"
+#   CONFIG_CFG80211=y, CONFIG_CNSS_GENL=y,
+#   CONFIG_QCA_CLD_WLAN=y (profile default), CONFIG_ICNSS=y
+# Firmware: RUI1 (sama dengan HP user, NusantaraROM 5.2 Android 13)
+# Kenapa base ini: HyperTeam 4.9.227 Android 11 + NusantaraROM 13
+# mismatch - WiFi internal mati (qcacld berhenti setelah FW ready,
+# wlan0 tidak muncul). Base 4.9.337 Android 13 ini jauh lebih cocok,
+# peluang WiFi jalan jauh lebih besar.
 #
-# Temuan diagnosa (kernel bawaan 4.9.315-Liquid vs NetHunter 4.9.227):
-#   - Driver qcacld SAMA: 5.2.022.10G di keduanya
-#     (drivers/staging/qcacld-3.0/core/mac/inc/qwlan_version.h)
-#   - Config WiFi SAMA: CNSS_GENL=y, ICNSS=y, WCNSS_MEM_PRE_ALLOC=y,
-#     CONFIG_CNSS is not set, LOCALVERSION="-perf" di keduanya
-#   - lsmod kosong, tidak ada wlan.ko di /vendor/lib/modules/:
-#     driver WiFi built-in, bukan module vendor
-#   - Di NetHunter: icnss probe OK, QMI Server Connected (0x981),
-#     WLAN FW is ready (0xd87), service wifi_hal_legacy/wificond/
-#     wpa_supplicant/cnss-daemon semua running,
-#     TAPI wlan0 tidak muncul, wlan.driver.status kosong,
-#     dan setelah "WLAN FW is ready" tidak ada lagi log wlan/hdd/qcacld.
-#     Driver berhenti sebelum load WCNSS_qcom_cfg.ini / wlan_mac.bin.
-#   - /vendor/firmware/wlan/qca_cld/ berisi symlink:
-#       WCNSS_qcom_cfg.ini -> /vendor/etc/wifi/WCNSS_qcom_cfg.ini (19K, ada)
-#       wlan_mac.bin -> /mnt/vendor/persist/wlan_mac.bin (TARGET TIDAK ADA,
-#         juga tidak ada di kernel bawaan, jadi bukan penyebab)
-#   - /proc/config.gz kernel bawaan TIDAK mengandung CONFIG_QCA_CLD*
-#     sama sekali (grep QCA_CLD kosong) - qcacld di Liquid dibangun
-#     di luar Kconfig utama, jadi jangan jadikan itu patokan.
-#
-# Perbaikan di v11:
-#   1. ATH9K_HTC=m (module, BUKAN built-in) - perbaikan v12:
-#      ATH9K_HTC=y di v10/v11 bentrok simbol htc_* dengan qcacld-3.0,
-#      build gagal di link stage. Dengan =m, driver dongle ada di
-#      file .ko (ath.ko, ath9k_hw.ko, ath9k_common.ko, ath9k_htc.ko)
-#      yang di-upload sebagai artifact, dan di-load dengan insmod
-#      setelah flash. Firmware htc_9271.fw sudah ada di /vendor/firmware.
-#   2. FW_LOADER_USER_HELPER=y + FW_LOADER_USER_HELPER_FALLBACK=y
-#      eksplisit, supaya firmware loader lewat ueventd bisa jalan
-#      seperti di kernel bawaan (load WCNSS_qcom_cfg.ini lewat symlink)
-#   3. QCA_CLD_WLAN=y, ICNSS=y, CNSS_GENL=y, CNSS_UTILS=y dipertahankan
-#   4. DTB LIQUID: repack memakai DTB dari stock-boot.img (folk_patched,
-#      4.9.315-Liquid), BUKAN DTB dari build lineage-18.1.
-#      Caranya: pisah Image.gz-dtb baru menjadi gzip kernel + DTB baru,
-#      buang DTB baru, gabung gzip kernel baru + DTB Liquid.
-#      DTB Liquid mengandung node icnss 18800000.qcom,icnss,
-#      wlan_msa_region@94B00000, dan dtb_idx yang dipakai bootloader
-#      (androidboot.dtbo_idx=1, androidboot.dtb_idx=0).
-#   5. Header + cmdline dipertahankan dari stock-boot.img.
-#
-# CARA PAKAI:
-#   Upload boot.img bawaan kamu (folk_patched, yang sedang jalan)
-#   ke repo fork, nama persis: stock-boot.img, di root repo.
-#   Ganti .github/workflows/build-kernel.yml dengan file v11 ini,
-#   commit, Run workflow, download artifact new-boot.img.
-#   Flash new-boot.img, JANGAN restore dulu, jalankan:
-#     su -c "dmesg | grep -i -E 'icnss|qmi|wlan fw|wcnss_qcom_cfg|wlan_mac'"
-#     su -c "ip link"
-#     su -c "getprop wlan.driver.status"
-#   Kalau wlan0 muncul, WiFi sudah diperbaiki. Kalau tetap tidak,
-#   kirim dmesg itu - kemungkinan terakhir adalah qcacld HDD di
-#   source lineage-18.1 memang tidak compatible dengan ROM Android 13,
-#   dan solusinya adalah upstream kernel ke 4.9.315 (pekerjaan besar).
-#
-# CATATAN:
-#   - new-boot.img ini kernel NetHunter murni, TANPA patch root.
-#     Patch root (Magisk/APatch) harus di-apply ulang ke new-boot.img
-#     setelah flash, seperti yang terjadi di v10 (root hilang).
-#   - Backup Boot+Dtbo di TWRP tetap wajib sebelum flash.
+# Pelajaran dari v11/v12:
+# - ATH9K_HTC=y built-in BENTROK simbol htc_* dengan qcacld-3.0
+#   (multiple definition htc_connect_service / htc_start / htc_stop,
+#   build v11 gagal di link stage). Jadi ATH*=m (module).
+# - DTB Liquid TIDAK BOLEH dipakai (v12 bootloop).
+#   v14 pakai DTB dari build itu sendiri (Image.gz-dtb utuh),
+#   seperti v10/v13 yang terbukti bisa boot.
+# - Repack: ganti kernel utuh, header + cmdline dipertahankan
+#   dari stock-boot.img (folk_patched, sudah di-upload ke repo).
+# new-boot.img v14 TANPA patch root - patch root ulang dengan
+# Magisk/APatch setelah flash, seperti v10.
+# Backup Boot+Dtbo di TWRP tetap wajib sebelum flash.
 
 on:
   workflow_dispatch:
@@ -92,9 +36,22 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: kernel
     steps:
-      - name: Checkout kernel
+      - name: Checkout workflow repo (for stock-boot.img)
         uses: actions/checkout@v4
+        with:
+          path: workflow-repo
+
+      - name: Clone kssrao kernel (Realme 5 Pro base, Android 13)
+        working-directory: .
+        run: |
+          git clone --depth=1 --branch 13 https://gitlab.com/kssrao13882/kernel_realme_sdm710.git kernel
+          cp workflow-repo/stock-boot.img kernel/stock-boot.img
+          ls -lh kernel/stock-boot.img
+          head -8 kernel/Makefile
 
       - name: Check stock boot.img exists
         run: |
@@ -127,6 +84,7 @@ jobs:
 
       - name: Replace gcc-wrapper.py with Python3 passthrough
         run: |
+          if [ -f scripts/gcc-wrapper.py ]; then
           cat > scripts/gcc-wrapper.py << 'PYEOF'
           #!/usr/bin/env python3
           import errno
@@ -153,11 +111,11 @@ jobs:
           chmod +x scripts/gcc-wrapper.py
           python3 -m py_compile scripts/gcc-wrapper.py && echo "gcc-wrapper.py OK, Python3 valid"
 
-      - name: Configure kernel for RMX1851 + WN722N v1 (AR9271, built-in)
+      - name: Configure kernel for RMX1851 + WN722N v1 (AR9271, module)
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
-          make O=out lineageos_RMX1851_defconfig
+          make O=out KharaMe_defconfig
           ./scripts/config --file out/.config \
             -e CONFIG_MAC80211 \
             -e CONFIG_CFG80211 \
@@ -214,36 +172,20 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: build.log
+          path: kernel/build.log
 
-      - name: Repack stock boot.img with new kernel + Liquid DTB (Python)
+      - name: Repack stock boot.img with new kernel (Python)
         run: |
           cat > /tmp/repack.py << 'PYEOF'
           import struct, sys
           stock = open('stock-boot.img','rb').read()
-          new_kernel_dtb = open('out/arch/arm64/boot/Image.gz-dtb','rb').read()
+          new_kernel = open('out/arch/arm64/boot/Image.gz-dtb','rb').read()
           assert stock[0:8] == b'ANDROID!', 'stock-boot.img bukan Android bootimg'
           kernel_size_old = struct.unpack('<I', stock[8:12])[0]
           ramdisk_size = struct.unpack('<I', stock[16:20])[0]
           page_size = struct.unpack('<I', stock[36:40])[0]
           print(f'stock kernel_size={kernel_size_old} ramdisk_size={ramdisk_size} page_size={page_size}')
-          print(f'new Image.gz-dtb size={len(new_kernel_dtb)}')
-          # Pisah kernel gzip + DTB di stock dan di kernel baru.
-          # DTB diawali magic d00dfeed (big-endian 0xd00dfeed).
-          DTB_MAGIC = b'\xd0\x0d\xfe\xed'
-          stock_kernel = stock[page_size:page_size+kernel_size_old]
-          dtb_off_stock = stock_kernel.find(DTB_MAGIC)
-          assert dtb_off_stock > 0, 'DTB Liquid tidak ditemukan di stock kernel'
-          stock_dtb = stock_kernel[dtb_off_stock:]
-          # buang padding nol di akhir DTB Liquid (jaga ukuran asli)
-          print(f'stock DTB offset={dtb_off_stock} size={len(stock_dtb)}')
-          dtb_off_new = new_kernel_dtb.find(DTB_MAGIC)
-          assert dtb_off_new > 0, 'DTB baru tidak ditemukan di Image.gz-dtb'
-          new_gzip = new_kernel_dtb[:dtb_off_new]
-          print(f'new gzip kernel size={len(new_gzip)} new DTB size={len(new_kernel_dtb)-dtb_off_new} (dibuang, diganti DTB Liquid)')
-          # Gabung: gzip kernel baru + DTB Liquid
-          new_kernel = new_gzip + stock_dtb
-          print(f'combined kernel size={len(new_kernel)}')
+          print(f'new kernel size={len(new_kernel)}')
           header = bytearray(stock[:page_size])
           struct.pack_into('<I', header, 8, len(new_kernel))
           pad = (-len(new_kernel)) % page_size
@@ -266,6 +208,6 @@ jobs:
         with:
           name: kernel-rmx1851-nethunter-wn722n-bootimg
           path: |
-            new-boot.img
-            out/arch/arm64/boot/Image.gz-dtb
-            modules/
+            kernel/new-boot.img
+            kernel/out/arch/arm64/boot/Image.gz-dtb
+            kernel/modules/
