@@ -63,7 +63,9 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y git bc bison flex libssl-dev libelf-dev \
-            make python3 python-is-python3 cpio lz4 xz-utils
+            make python3 python-is-python3 cpio lz4 xz-utils \
+            build-essential binutils gcc g++ libc6-dev
+          which gcc ld; gcc --version | head -1; ld --version | head -1
 
       - name: Clone GCC toolchains from GitHub mirror
         run: |
@@ -114,6 +116,9 @@ jobs:
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
+          export HOSTCC=gcc
+          export HOSTLD=ld
+          which gcc ld; echo "PATH=$PATH"
           make O=out KharaMe_defconfig
           ./scripts/config --file out/.config \
             -e CONFIG_MAC80211 \
