@@ -1,62 +1,62 @@
-name: Build NetHunter Kernel RMX1851 - WN722N v1
+name: Build NetHunter boot.img RMX1851 - WN722N v1 (v11 WiFi fix)
 
-# v9 - dicocokkan dengan Liquid Kernel asli untuk RMX1851
-# File pembanding: Liquid-Kernel-Realme-SDM710-X1.4-RUI1-5-August.zip
-#   (by Kartik728, 5 Agustus 2022, kernel 4.9.308-Liquid,
-#    Image.gz-dtb 16.612.719 byte, AK_BASE_VERSION=20220727)
+# v11 - perbaikan WiFi, berdasarkan diagnosa dmesg 2026-11-29
 #
-# Temuan dari Liquid zip (sudah dipelajari):
-#   1. anykernel.sh Liquid:
-#        kernel.string=Liquid Kernel For Realme SDM710 Devices By-@Kartik728.
-#        do.devicecheck=1
-#        device.name1=RMX1851
-#        device.name2=RMX1971
-#        device.name3=RMX1971CN
-#        do.modules=0
-#        do.systemless=1
-#        block=/dev/block/by-name/boot;   <- BUKAN bootdevice, BUKAN omap
-#        is_slot_device=0;
-#        ramdisk_compression=auto;
-#        patch_vbmeta_flag=auto;
-#        dump_boot;  ... ramdisk changes ...  write_boot;
-#        (bagian vendor_boot di bawah di-comment, tidak dipakai)
-#   2. ak3-core.sh Liquid adalah versi LAMA 20220727.
-#      Di versi lama ini, unpack_ramdisk() TIDAK abort kalau
-#      ramdisk tidak ketemu - cuma echo "No ramdisk found to unpack."
-#      lalu lanjut. Di AnyKernel3 master BARU, fungsi yang sama
-#      memanggil abort(), makanya zip v7 kita gagal dengan
-#      "No ramdisk found to unpack. Aborting..."
-#      di ROM Android 13 ini (ramdisk ada di vendor_boot, bukan boot).
-#   3. Liquid pakai dump_boot/write_boot seperti biasa, karena
-#      di ROM RUI1 / Android 10-11 waktu itu boot.img masih
-#      punya ramdisk. Di NusantaraROM Android 13, boot.img
-#      tidak punya ramdisk di dalamnya, jadi dump_boot gagal
-#      di master baru.
+# Temuan diagnosa (kernel bawaan 4.9.315-Liquid vs NetHunter 4.9.227):
+#   - Driver qcacld SAMA: 5.2.022.10G di keduanya
+#     (drivers/staging/qcacld-3.0/core/mac/inc/qwlan_version.h)
+#   - Config WiFi SAMA: CNSS_GENL=y, ICNSS=y, WCNSS_MEM_PRE_ALLOC=y,
+#     CONFIG_CNSS is not set, LOCALVERSION="-perf" di keduanya
+#   - lsmod kosong, tidak ada wlan.ko di /vendor/lib/modules/:
+#     driver WiFi built-in, bukan module vendor
+#   - Di NetHunter: icnss probe OK, QMI Server Connected (0x981),
+#     WLAN FW is ready (0xd87), service wifi_hal_legacy/wificond/
+#     wpa_supplicant/cnss-daemon semua running,
+#     TAPI wlan0 tidak muncul, wlan.driver.status kosong,
+#     dan setelah "WLAN FW is ready" tidak ada lagi log wlan/hdd/qcacld.
+#     Driver berhenti sebelum load WCNSS_qcom_cfg.ini / wlan_mac.bin.
+#   - /vendor/firmware/wlan/qca_cld/ berisi symlink:
+#       WCNSS_qcom_cfg.ini -> /vendor/etc/wifi/WCNSS_qcom_cfg.ini (19K, ada)
+#       wlan_mac.bin -> /mnt/vendor/persist/wlan_mac.bin (TARGET TIDAK ADA,
+#         juga tidak ada di kernel bawaan, jadi bukan penyebab)
+#   - /proc/config.gz kernel bawaan TIDAK mengandung CONFIG_QCA_CLD*
+#     sama sekali (grep QCA_CLD kosong) - qcacld di Liquid dibangun
+#     di luar Kconfig utama, jadi jangan jadikan itu patokan.
 #
-# Perbaikan v9 (gabungan Liquid + v8):
-#   - block=/dev/block/by-name/boot;  (persis Liquid)
-#   - do.devicecheck=1, device.name1=RMX1851, name2=RMX1971,
-#     name3=RMX1971CN  (persis Liquid, bukan devicecheck=0)
-#   - split_boot; / flash_boot;  (dari v8, benar untuk Android 13
-#     yang ramdisk-nya di vendor_boot - tidak unpack/repack ramdisk)
-#   - Patch ak3-core.sh master: hapus abort() pada
-#     "No ramdisk found to unpack" supaya perilakunya sama
-#     seperti ak3-core Liquid 20220727 (lanjut, bukan abort).
-#   - do.modules=1, modules di modules/system/lib/modules/
-#     (ath9k_htc.ko untuk WN722N v1)
-# Sisanya sama seperti v5-v8 (toolchain GitHub mirror,
-# gcc-wrapper Python3, CC="${CROSS_COMPILE}gcc",
-# config ATH9K_HTC untuk WN722N v1).
+# Perbaikan di v11:
+#   1. ATH9K_HTC=y built-in (dongle, tanpa .ko) - sama seperti v10
+#   2. FW_LOADER_USER_HELPER=y + FW_LOADER_USER_HELPER_FALLBACK=y
+#      eksplisit, supaya firmware loader lewat ueventd bisa jalan
+#      seperti di kernel bawaan (load WCNSS_qcom_cfg.ini lewat symlink)
+#   3. QCA_CLD_WLAN=y, ICNSS=y, CNSS_GENL=y, CNSS_UTILS=y dipertahankan
+#   4. DTB LIQUID: repack memakai DTB dari stock-boot.img (folk_patched,
+#      4.9.315-Liquid), BUKAN DTB dari build lineage-18.1.
+#      Caranya: pisah Image.gz-dtb baru menjadi gzip kernel + DTB baru,
+#      buang DTB baru, gabung gzip kernel baru + DTB Liquid.
+#      DTB Liquid mengandung node icnss 18800000.qcom,icnss,
+#      wlan_msa_region@94B00000, dan dtb_idx yang dipakai bootloader
+#      (androidboot.dtbo_idx=1, androidboot.dtb_idx=0).
+#   5. Header + cmdline dipertahankan dari stock-boot.img.
 #
-# Catatan versi kernel: Liquid 4.9.308, source kita lineage-18.1
-# 4.9.227. Sama-sama 4.9, beda 81 patch version, seharusnya boot,
-# tapi tetap ada risiko dtbo / driver tidak cocok dengan
-# NusantaraROM 5.2 (4.9.315-Liquid). Backup Boot+Dtbo wajib ada.
+# CARA PAKAI:
+#   Upload boot.img bawaan kamu (folk_patched, yang sedang jalan)
+#   ke repo fork, nama persis: stock-boot.img, di root repo.
+#   Ganti .github/workflows/build-kernel.yml dengan file v11 ini,
+#   commit, Run workflow, download artifact new-boot.img.
+#   Flash new-boot.img, JANGAN restore dulu, jalankan:
+#     su -c "dmesg | grep -i -E 'icnss|qmi|wlan fw|wcnss_qcom_cfg|wlan_mac'"
+#     su -c "ip link"
+#     su -c "getprop wlan.driver.status"
+#   Kalau wlan0 muncul, WiFi sudah diperbaiki. Kalau tetap tidak,
+#   kirim dmesg itu - kemungkinan terakhir adalah qcacld HDD di
+#   source lineage-18.1 memang tidak compatible dengan ROM Android 13,
+#   dan solusinya adalah upstream kernel ke 4.9.315 (pekerjaan besar).
 #
-# Dongle: TP-Link TL-WN722N v1, chipset Atheros AR9271, driver ath9k_htc
-# ROM: NusantaraROM 5.2 Toba, Android 13
-# CATATAN: Jangan flash Image.gz-dtb langsung sebagai Boot image di TWRP.
-#   Flash HANYA zip AnyKernel3 ini lewat Install Zip.
+# CATATAN:
+#   - new-boot.img ini kernel NetHunter murni, TANPA patch root.
+#     Patch root (Magisk/APatch) harus di-apply ulang ke new-boot.img
+#     setelah flash, seperti yang terjadi di v10 (root hilang).
+#   - Backup Boot+Dtbo di TWRP tetap wajib sebelum flash.
 
 on:
   workflow_dispatch:
@@ -67,6 +67,12 @@ jobs:
     steps:
       - name: Checkout kernel
         uses: actions/checkout@v4
+
+      - name: Check stock boot.img exists
+        run: |
+          ls -lh stock-boot.img
+          file stock-boot.img
+          python3 -c "d=open('stock-boot.img','rb').read(64); print('magic', d[0:8]); import struct; print('kernel_size', struct.unpack('<I', d[8:12])[0]); print('ramdisk_size', struct.unpack('<I', d[16:20])[0]); print('page_size', struct.unpack('<I', d[36:40])[0])"
 
       - name: Install dependencies
         run: |
@@ -119,7 +125,7 @@ jobs:
           chmod +x scripts/gcc-wrapper.py
           python3 -m py_compile scripts/gcc-wrapper.py && echo "gcc-wrapper.py OK, Python3 valid"
 
-      - name: Configure kernel for RMX1851 + WN722N v1 (AR9271)
+      - name: Configure kernel for RMX1851 + WN722N v1 (AR9271, built-in)
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
@@ -131,7 +137,7 @@ jobs:
             -e CONFIG_ATH_COMMON \
             -e CONFIG_ATH9K_HW \
             -e CONFIG_ATH9K_COMMON \
-            -m CONFIG_ATH9K_HTC \
+            -e CONFIG_ATH9K_HTC \
             -e CONFIG_WIRELESS \
             -e CONFIG_WLAN \
             -e CONFIG_PACKET \
@@ -141,8 +147,14 @@ jobs:
             -e CONFIG_USB_CONFIGFS_F_HID \
             -e CONFIG_USB_CONFIGFS_F_FS \
             -e CONFIG_FW_LOADER_USER_HELPER \
+            -e CONFIG_FW_LOADER_USER_HELPER_FALLBACK \
+            -e CONFIG_QCA_CLD_WLAN \
+            -e CONFIG_CNSS_GENL \
+            -e CONFIG_CNSS_UTILS \
+            -e CONFIG_ICNSS \
+            -e CONFIG_WCNSS_MEM_PRE_ALLOC \
             -d CONFIG_ANDROID_PARANOID_NETWORK
-          grep -E "CONFIG_ATH9K_HTC|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_WIREGUARD|CONFIG_USB_CONFIGFS_F_HID" out/.config || true
+          grep -E "CONFIG_ATH9K_HTC|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_WIREGUARD|CONFIG_USB_CONFIGFS_F_HID|CONFIG_FW_LOADER_USER_HELPER|CONFIG_QCA_CLD_WLAN|CONFIG_ICNSS" out/.config || true
           make O=out ARCH=arm64 olddefconfig
 
       - name: Build kernel
@@ -156,7 +168,7 @@ jobs:
           set -o pipefail
           make O=out ARCH=arm64 -j4 CC="${CROSS_COMPILE}gcc" Image.gz-dtb 2>&1 | tee build.log
           ls -lh out/arch/arm64/boot/Image.gz-dtb
-          find out -name "ath9k_htc.ko" || echo "ath9k_htc.ko tidak ditemukan - cek config"
+          find out -name "*.ko" | head -20 || true
 
       - name: Show build errors on failure
         if: failure()
@@ -173,68 +185,55 @@ jobs:
           name: build-log
           path: build.log
 
-      - name: Pack with AnyKernel3 (matched to Liquid)
+      - name: Repack stock boot.img with new kernel + Liquid DTB (Python)
         run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
-          cp out/arch/arm64/boot/Image.gz-dtb anykernel/
-          mkdir -p anykernel/modules/system/lib/modules
-          find out -name "*.ko" -exec cp {} anykernel/modules/system/lib/modules/ \; || true
-          ls -lh anykernel/modules/system/lib/modules/ || true
-          cd anykernel
-          # Samakan perilaku ak3-core dengan versi Liquid 20220727:
-          # jangan abort kalau ramdisk tidak ketemu, cuma echo lalu lanjut.
-          # Ini yang bikin v7 gagal di master baru.
-          if grep -q 'No ramdisk found to unpack' tools/ak3-core.sh; then
-            sed -i 's/abort "No ramdisk found to unpack[^"]*"/echo "No ramdisk found to unpack. Continuing (Liquid-style)..."/' tools/ak3-core.sh || true
-            grep -n "No ramdisk found" tools/ak3-core.sh || true
-          fi
-          # anykernel.sh persis Liquid, kecuali kernel.string dan
-          # split_boot/flash_boot untuk Android 13 (ramdisk di vendor_boot).
-          cat > anykernel.sh << 'AKEOF'
-          ### AnyKernel3 Ramdisk Mod Script
-          ## RMX1851 NetHunter WN722N v1 - matched to Liquid Kernel
-          ### AnyKernel setup
-          properties() { '
-          kernel.string=RMX1851-Nethunter-WN722Nv1 by AdB-222
-          do.devicecheck=1
-          do.modules=1
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=RMX1851
-          device.name2=RMX1971
-          device.name3=RMX1971CN
-          device.name4=
-          device.name5=
-          supported.versions=
-          supported.patchlevels=
-          supported.vendorpatchlevels=
-          '; } # end properties
-          ### AnyKernel install
-          boot_attributes() {
-          set_perm_recursive 0 0 755 644 $RAMDISK/*;
-          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
-          } # end attributes
-          BLOCK=/dev/block/by-name/boot;
-          IS_SLOT_DEVICE=0;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
-          . tools/ak3-core.sh;
-          split_boot;
-          flash_boot;
-          ## end boot install
-          AKEOF
-          echo "=== Cek anykernel.sh ==="
-          grep -E "^BLOCK=|^do.devicecheck|^device.name|split_boot|flash_boot" anykernel.sh || true
-          cat anykernel.sh
-          zip -r9 ../RMX1851-Nethunter-WN722Nv1.zip * -x .git README.md
-          cd ..
-          ls -lh RMX1851-Nethunter-WN722Nv1.zip
+          cat > /tmp/repack.py << 'PYEOF'
+          import struct, sys
+          stock = open('stock-boot.img','rb').read()
+          new_kernel_dtb = open('out/arch/arm64/boot/Image.gz-dtb','rb').read()
+          assert stock[0:8] == b'ANDROID!', 'stock-boot.img bukan Android bootimg'
+          kernel_size_old = struct.unpack('<I', stock[8:12])[0]
+          ramdisk_size = struct.unpack('<I', stock[16:20])[0]
+          page_size = struct.unpack('<I', stock[36:40])[0]
+          print(f'stock kernel_size={kernel_size_old} ramdisk_size={ramdisk_size} page_size={page_size}')
+          print(f'new Image.gz-dtb size={len(new_kernel_dtb)}')
+          # Pisah kernel gzip + DTB di stock dan di kernel baru.
+          # DTB diawali magic d00dfeed (big-endian 0xd00dfeed).
+          DTB_MAGIC = b'\xd0\x0d\xfe\xed'
+          stock_kernel = stock[page_size:page_size+kernel_size_old]
+          dtb_off_stock = stock_kernel.find(DTB_MAGIC)
+          assert dtb_off_stock > 0, 'DTB Liquid tidak ditemukan di stock kernel'
+          stock_dtb = stock_kernel[dtb_off_stock:]
+          # buang padding nol di akhir DTB Liquid (jaga ukuran asli)
+          print(f'stock DTB offset={dtb_off_stock} size={len(stock_dtb)}')
+          dtb_off_new = new_kernel_dtb.find(DTB_MAGIC)
+          assert dtb_off_new > 0, 'DTB baru tidak ditemukan di Image.gz-dtb'
+          new_gzip = new_kernel_dtb[:dtb_off_new]
+          print(f'new gzip kernel size={len(new_gzip)} new DTB size={len(new_kernel_dtb)-dtb_off_new} (dibuang, diganti DTB Liquid)')
+          # Gabung: gzip kernel baru + DTB Liquid
+          new_kernel = new_gzip + stock_dtb
+          print(f'combined kernel size={len(new_kernel)}')
+          header = bytearray(stock[:page_size])
+          struct.pack_into('<I', header, 8, len(new_kernel))
+          pad = (-len(new_kernel)) % page_size
+          out = bytes(header) + new_kernel + b'\x00' * pad
+          open('new-boot.img','wb').write(out)
+          print(f'new-boot.img written, size={len(out)} bytes')
+          d = open('new-boot.img','rb').read(64)
+          print('new magic', d[0:8])
+          print('new kernel_size', struct.unpack('<I', d[8:12])[0])
+          print('new ramdisk_size', struct.unpack('<I', d[16:20])[0])
+          print('new page_size', struct.unpack('<I', d[36:40])[0])
+          print('cmdline', d[64:64+120])
+          PYEOF
+          python3 /tmp/repack.py
+          ls -lh new-boot.img out/arch/arm64/boot/Image.gz-dtb
+          file new-boot.img
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-rmx1851-nethunter-wn722n
+          name: kernel-rmx1851-nethunter-wn722n-bootimg
           path: |
-            RMX1851-Nethunter-WN722Nv1.zip
+            new-boot.img
             out/arch/arm64/boot/Image.gz-dtb
