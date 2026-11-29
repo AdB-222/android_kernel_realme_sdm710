@@ -1,6 +1,29 @@
-name: Build NetHunter boot.img RMX1851 - WN722N v1 (v11 WiFi fix)
+name: Build NetHunter boot.img RMX1851 - WN722N v1 (v12 fix htc conflict)
 
-# v11 - perbaikan WiFi, berdasarkan diagnosa dmesg 2026-11-29
+# v12 - perbaikan build v11 yang gagal (multiple definition htc_*)
+#
+# v11 GAGAL di link stage (screenshot user 2026-11-29 13:16 WITA):
+#   drivers/staging/built-in.o: wlan_crypto_param_handling.c:
+#     multiple definition of `htc_connect_service'
+#     multiple definition of `htc_start'
+#     multiple definition of `htc_stop'
+#   drivers/net/built-in.o: cdc_ncm.c: first defined here
+#   make[2]: *** [drivers/built-in.o] Error 1
+#   make: *** [Makefile:152: sub-make] Error 2
+# Penyebab: ATH9K_HTC=y (built-in) di v10/v11 bentrok simbol htc_*
+# dengan qcacld-3.0 (drivers/staging) yang juga mendefinisikan
+# htc_connect_service / htc_start / htc_stop sebagai built-in.
+# Di v9, ATH9K_HTC=m (module) sehingga tidak bentrok - build sukses.
+# Perbaikan v12: kembalikan ATH* ke =m (module), bukan =y.
+#   CONFIG_ATH=m, CONFIG_ATH_COMMON=m, CONFIG_ATH9K_HW=m,
+#   CONFIG_ATH9K_COMMON=m, CONFIG_ATH9K_HTC=m
+#   MAC80211=y, CFG80211=y tetap built-in (tidak bentrok).
+# Konsekuensi: driver dongle ada di file .ko terpisah, bukan di kernel.
+# Workflow v12 meng-upload semua .ko itu sebagai artifact, dan
+# user harus insmod ath9k_htc.ko (beserta ath9k_hw.ko, ath9k_common.ko,
+# ath.ko, mac80211 tidak perlu karena built-in) setelah flash.
+# Perbaikan WiFi v11 tetap dipertahankan: DTB Liquid, FW_LOADER_USER_HELPER
+# + FALLBACK, QCA_CLD_WLAN/ICNSS/CNSS_GENL/CNSS_UTILS eksplisit.
 #
 # Temuan diagnosa (kernel bawaan 4.9.315-Liquid vs NetHunter 4.9.227):
 #   - Driver qcacld SAMA: 5.2.022.10G di keduanya
@@ -24,7 +47,12 @@ name: Build NetHunter boot.img RMX1851 - WN722N v1 (v11 WiFi fix)
 #     di luar Kconfig utama, jadi jangan jadikan itu patokan.
 #
 # Perbaikan di v11:
-#   1. ATH9K_HTC=y built-in (dongle, tanpa .ko) - sama seperti v10
+#   1. ATH9K_HTC=m (module, BUKAN built-in) - perbaikan v12:
+#      ATH9K_HTC=y di v10/v11 bentrok simbol htc_* dengan qcacld-3.0,
+#      build gagal di link stage. Dengan =m, driver dongle ada di
+#      file .ko (ath.ko, ath9k_hw.ko, ath9k_common.ko, ath9k_htc.ko)
+#      yang di-upload sebagai artifact, dan di-load dengan insmod
+#      setelah flash. Firmware htc_9271.fw sudah ada di /vendor/firmware.
 #   2. FW_LOADER_USER_HELPER=y + FW_LOADER_USER_HELPER_FALLBACK=y
 #      eksplisit, supaya firmware loader lewat ueventd bisa jalan
 #      seperti di kernel bawaan (load WCNSS_qcom_cfg.ini lewat symlink)
@@ -133,11 +161,11 @@ jobs:
           ./scripts/config --file out/.config \
             -e CONFIG_MAC80211 \
             -e CONFIG_CFG80211 \
-            -e CONFIG_ATH \
-            -e CONFIG_ATH_COMMON \
-            -e CONFIG_ATH9K_HW \
-            -e CONFIG_ATH9K_COMMON \
-            -e CONFIG_ATH9K_HTC \
+            -m CONFIG_ATH \
+            -m CONFIG_ATH_COMMON \
+            -m CONFIG_ATH9K_HW \
+            -m CONFIG_ATH9K_COMMON \
+            -m CONFIG_ATH9K_HTC \
             -e CONFIG_WIRELESS \
             -e CONFIG_WLAN \
             -e CONFIG_PACKET \
@@ -154,7 +182,7 @@ jobs:
             -e CONFIG_ICNSS \
             -e CONFIG_WCNSS_MEM_PRE_ALLOC \
             -d CONFIG_ANDROID_PARANOID_NETWORK
-          grep -E "CONFIG_ATH9K_HTC|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_WIREGUARD|CONFIG_USB_CONFIGFS_F_HID|CONFIG_FW_LOADER_USER_HELPER|CONFIG_QCA_CLD_WLAN|CONFIG_ICNSS" out/.config || true
+          grep -E "CONFIG_ATH9K_HTC|CONFIG_ATH9K_HW|CONFIG_ATH|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_WIREGUARD|CONFIG_USB_CONFIGFS_F_HID|CONFIG_FW_LOADER_USER_HELPER|CONFIG_QCA_CLD_WLAN|CONFIG_ICNSS" out/.config || true
           make O=out ARCH=arm64 olddefconfig
 
       - name: Build kernel
@@ -166,9 +194,12 @@ jobs:
           ${CROSS_COMPILE}gcc --version
           ${CROSS_COMPILE_ARM32}gcc --version
           set -o pipefail
-          make O=out ARCH=arm64 -j4 CC="${CROSS_COMPILE}gcc" Image.gz-dtb 2>&1 | tee build.log
+          make O=out ARCH=arm64 -j4 CC="${CROSS_COMPILE}gcc" Image.gz-dtb modules 2>&1 | tee build.log
           ls -lh out/arch/arm64/boot/Image.gz-dtb
-          find out -name "*.ko" | head -20 || true
+          find out -name "*.ko" | head -40 || true
+          mkdir -p modules
+          find out -name "ath.ko" -o -name "ath9k_hw.ko" -o -name "ath9k_common.ko" -o -name "ath9k_htc.ko" -o -name "mac80211.ko" | xargs -r cp -t modules/ 2>/dev/null || true
+          ls -lh modules/ || true
 
       - name: Show build errors on failure
         if: failure()
@@ -237,3 +268,4 @@ jobs:
           path: |
             new-boot.img
             out/arch/arm64/boot/Image.gz-dtb
+            modules/
