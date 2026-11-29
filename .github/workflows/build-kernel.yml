@@ -84,7 +84,6 @@ jobs:
 
       - name: Replace gcc-wrapper.py with Python3 passthrough
         run: |
-          if [ -f scripts/gcc-wrapper.py ]; then
           cat > scripts/gcc-wrapper.py << 'PYEOF'
           #!/usr/bin/env python3
           import errno
